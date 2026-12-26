@@ -24,6 +24,7 @@ import re
 import ssl
 import time
 import urllib.parse
+import urllib.error
 import urllib.request
 import zlib
 
@@ -123,6 +124,7 @@ class Spider(SpiderBase):
         self._cffi_sess = None
         self._req_sess = None
         self._imp = None
+        self.last_error = ""
         self._genres_cache = (0.0, [])
         self.engine = self._pick_engine()
 
@@ -195,41 +197,51 @@ class Spider(SpiderBase):
         return ""
 
     def _fetch_with(self, eng, url):
+        """返回 (text, 状态码/错误说明)"""
         if eng == "curl_cffi":
-            return self._cffi_get(url)
+            return self._cffi_get(url), ""
         if eng == "requests":
             if self._req_sess is None:
                 self._req_sess = _requests.Session()
             r = self._req_sess.get(url, headers=self._headers(), timeout=TIMEOUT)
-            return r.text if r.status_code == 200 else ""
+            return (r.text, "") if r.status_code == 200 else ("", "HTTP %s" % r.status_code)
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
         req = urllib.request.Request(url, headers=self._headers())
-        with urllib.request.urlopen(req, timeout=TIMEOUT, context=ctx) as r:
-            raw = r.read()
-            enc = (r.headers.get("Content-Encoding") or "").lower()
-            if enc == "gzip" or raw[:2] == b"\x1f\x8b":
-                raw = gzip.decompress(raw)
-            elif enc == "deflate":
-                try:
-                    raw = zlib.decompress(raw)
-                except Exception:
-                    raw = zlib.decompress(raw, -zlib.MAX_WBITS)
-            return raw.decode("utf-8", "ignore")
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT, context=ctx) as r:
+                raw = r.read()
+                enc = (r.headers.get("Content-Encoding") or "").lower()
+                if enc == "gzip" or raw[:2] == b"\x1f\x8b":
+                    raw = gzip.decompress(raw)
+                elif enc == "deflate":
+                    try:
+                        raw = zlib.decompress(raw)
+                    except Exception:
+                        raw = zlib.decompress(raw, -zlib.MAX_WBITS)
+                return raw.decode("utf-8", "ignore"), ""
+        except urllib.error.HTTPError as e:
+            return "", "HTTP %s" % e.code
+        except Exception as e:
+            return "", "EXC %s %s" % (type(e).__name__, str(e)[:60])
 
     def _fetch(self, url, retries=2):
+        err = ""
         for _ in range(max(1, retries)):
             for eng in self._engines():
                 try:
-                    text = self._fetch_with(eng, url)
-                except Exception:
-                    text = ""
+                    text, code = self._fetch_with(eng, url)
+                except Exception as e:
+                    text, code = "", "EXC %s %s" % (type(e).__name__, str(e)[:60])
                 if text:
                     if eng != self.engine:
                         self.engine = eng
+                    self.last_error = ""
                     return text
+                err = "%s: %s" % (eng, code or "empty")
             time.sleep(0.6)
+        self.last_error = err or "empty"
         return ""
 
     # ---------- 解析小工具 ----------
@@ -378,11 +390,32 @@ class Spider(SpiderBase):
         return srcs
 
     # ============================== TVBox 五接口 ==============================
+    def _diag_item(self):
+        """首页列表为空时，塞一条诊断信息，方便在客户端里直接看到原因"""
+        info = []
+        try:
+            import curl_cffi as _cc
+            info.append("curl_cffi=%s" % getattr(_cc, "__version__", "有"))
+        except Exception as e:
+            info.append("curl_cffi=无(%s)" % type(e).__name__)
+        try:
+            import requests as _rq
+            info.append("requests=%s" % getattr(_rq, "__version__", "有"))
+        except Exception:
+            info.append("requests=无")
+        info.append("引擎=%s" % self.engine)
+        if self.last_error:
+            info.append("错误=%s" % self.last_error[:80])
+        return {"vod_id": "diag:", "vod_name": "🔧诊断 " + " | ".join(info),
+                "vod_pic": "", "vod_remarks": ""}
+
     def homeContent(self, filter=False):
         classes = [{"type_name": n, "type_id": i} for n, i in CLASSES]
         for g in self._genres_list():
             classes.append({"type_name": g, "type_id": "genre:" + g})
         lst = self._parse_cards(self._fetch(SITE + "/new"))
+        if not lst:
+            lst = [self._diag_item()]
         return {"class": classes, "list": lst[:24]}
 
     def homeVideoContent(self):
@@ -401,6 +434,8 @@ class Spider(SpiderBase):
             url = "%s/%s?page=%d" % (SITE, tid.strip("/"), page)
         html = self._fetch(url)
         lst = self._parse_cards(html)
+        if not lst and page == 1:
+            lst = [self._diag_item()]
         pc = self._pagecount(html, page)
         return {"list": lst, "page": page, "pagecount": pc, "limit": PAGE_SIZE, "total": pc * PAGE_SIZE}
 
