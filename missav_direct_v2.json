@@ -1,0 +1,12 @@
+{
+  "sites": [
+    {
+      "key": "missav_direct",
+      "name": "💥MissAV直连💥",
+      "type": 3,
+      "api": "https://cdn.jsdelivr.net/gh/jugu30443-web/tvbox-missav@89046855612ee1b9bea1b30aa5d0563c2f464637/missav_direct.py",
+      "searchable": 1,
+      "quickSearch": 1
+    }
+  ]
+}
