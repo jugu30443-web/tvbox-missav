@@ -42,7 +42,9 @@ except Exception:
             return "fail"
 
 # ============================== 站点参数 ==============================
-SITE = "https://missav.ai"
+SITE = "https://missav123.com"
+# 主域挂 Cloudflare 盾（需要 curl_cffi）；镜像站普通 requests 就能 200
+SITE_FALLBACKS = ["https://missav.ai", "https://missav.ws", "https://missav.com"]
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 REFERER = SITE + "/"
@@ -124,6 +126,7 @@ class Spider(SpiderBase):
         self._cffi_sess = None
         self._req_sess = None
         self._imp = None
+        self.site = SITE
         self.last_error = ""
         self._genres_cache = (0.0, [])
         self.engine = self._pick_engine()
@@ -228,18 +231,23 @@ class Spider(SpiderBase):
 
     def _fetch(self, url, retries=2):
         err = ""
+        hosts = [self.site] + [h for h in SITE_FALLBACKS if h != self.site]
         for _ in range(max(1, retries)):
-            for eng in self._engines():
-                try:
-                    text, code = self._fetch_with(eng, url)
-                except Exception as e:
-                    text, code = "", "EXC %s %s" % (type(e).__name__, str(e)[:60])
-                if text:
-                    if eng != self.engine:
-                        self.engine = eng
-                    self.last_error = ""
-                    return text
-                err = "%s: %s" % (eng, code or "empty")
+            for host in hosts:
+                u = url if host == self.site else url.replace(self.site, host)
+                for eng in self._engines():
+                    try:
+                        text, code = self._fetch_with(eng, u)
+                    except Exception as e:
+                        text, code = "", "EXC %s %s" % (type(e).__name__, str(e)[:60])
+                    if text:
+                        if eng != self.engine:
+                            self.engine = eng
+                        if host != self.site:
+                            self.site = host
+                        self.last_error = ""
+                        return text
+                    err = "%s/%s: %s" % (host.replace("https://", ""), eng, code or "empty")
             time.sleep(0.6)
         self.last_error = err or "empty"
         return ""
@@ -302,7 +310,7 @@ class Spider(SpiderBase):
         if cached and time.time() - ts < 1800:
             return cached
         out, seen = [], set()
-        html = self._fetch(SITE + "/genres")
+        html = self._fetch(self.site + "/genres")
         for raw in re.findall(r'href="[^"]*?/genres/([^"/?]+)"', html or ""):
             name = urllib.parse.unquote(raw).strip()
             if name and name not in seen:
@@ -413,13 +421,13 @@ class Spider(SpiderBase):
         classes = [{"type_name": n, "type_id": i} for n, i in CLASSES]
         for g in self._genres_list():
             classes.append({"type_name": g, "type_id": "genre:" + g})
-        lst = self._parse_cards(self._fetch(SITE + "/new"))
+        lst = self._parse_cards(self._fetch(self.site + "/new"))
         if not lst:
             lst = [self._diag_item()]
         return {"class": classes, "list": lst[:24]}
 
     def homeVideoContent(self):
-        return {"list": self._parse_cards(self._fetch(SITE + "/new"))[:24]}
+        return {"list": self._parse_cards(self._fetch(self.site + "/new"))[:24]}
 
     def categoryContent(self, tid, pg=1, filter=False, extend=None):
         try:
@@ -429,9 +437,9 @@ class Spider(SpiderBase):
         tid = str(tid or "new")
         if tid.startswith("genre:"):
             g = tid.split(":", 1)[1]
-            url = "%s/genres/%s?page=%d" % (SITE, urllib.parse.quote(g), page)
+            url = "%s/genres/%s?page=%d" % (self.site, urllib.parse.quote(g), page)
         else:
-            url = "%s/%s?page=%d" % (SITE, tid.strip("/"), page)
+            url = "%s/%s?page=%d" % (self.site, tid.strip("/"), page)
         html = self._fetch(url)
         lst = self._parse_cards(html)
         if not lst and page == 1:
@@ -446,7 +454,7 @@ class Spider(SpiderBase):
             page = 1
         if not key:
             return {"list": [], "page": 1, "pagecount": 1, "limit": PAGE_SIZE, "total": 0}
-        url = "%s/search/%s?page=%d" % (SITE, urllib.parse.quote(str(key)), page)
+        url = "%s/search/%s?page=%d" % (self.site, urllib.parse.quote(str(key)), page)
         html = self._fetch(url)
         lst = self._parse_cards(html)
         pc = self._pagecount(html, page)
@@ -457,7 +465,7 @@ class Spider(SpiderBase):
         vid = self._slug(vid) or str(vid or "")
         if not vid:
             return {"list": []}
-        html = self._fetch("%s/%s" % (SITE, vid))
+        html = self._fetch("%s/%s" % (self.site, vid))
         if not html:
             return {"list": []}
         meta = self._parse_meta(html)
@@ -501,7 +509,7 @@ class Spider(SpiderBase):
         if "$" in u:
             u = u.split("$", 1)[1].strip()
         return {"parse": 0, "playUrl": "", "url": u,
-                "header": {"User-Agent": UA, "Referer": REFERER}}
+                "header": {"User-Agent": UA, "Referer": self.site + "/"}}
 
     def localProxy(self, param):
         return [200, "text/plain", b"", {}]
